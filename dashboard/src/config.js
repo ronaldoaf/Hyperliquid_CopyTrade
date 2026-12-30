@@ -10,6 +10,8 @@ export const config = {
   // Acima disso (média de ordens por dia nos últimos 7 dias), o trader é marcado como alta frequência. 0 desliga.
   maxOrdersPerDay: Number(process.env.MAX_ORDERS_PER_DAY || 20),
   traderDelayMs: Number(process.env.TRADER_DELAY_MS || 2500),
+  // Fonte do grupo e do score: 'hyperliquid' (leaderboard público + score próprio) ou 'hyperdash' (API paga).
+  scoreSource: process.env.SCORE_SOURCE || 'hyperliquid',
   groupId: process.env.HYPERDASH_GROUP || 'copytraders',
   tag: process.env.HYPERDASH_TAG || 'swing',
   // Amostra diária para a engenharia reversa do copyScore (docs/copyscore.md). SCORE_SAMPLES=0 desliga.
