@@ -4,6 +4,7 @@ import { dailyReturns } from './portfolios.js';
 
 const LEADERBOARD_URL = 'https://stats-data.hyperliquid.xyz/Mainnet/leaderboard';
 const DAY = 86_400_000;
+export const MAX_DRAWDOWN = Number(process.env.HL_MAX_DRAWDOWN || 0.4);
 
 export const HL_SCORE = {
   minAccount: Number(process.env.HL_MIN_ACCOUNT || 50_000),
@@ -101,8 +102,9 @@ export function copyScore({ days, sharpe, ret30, drawdown, winrate, closes, allT
     + 0.15 * clip01(ret30 / 0.3)
     + 0.15 * (closes >= 10 && winrate != null ? clip01((winrate - 0.3) / 0.4) : 0.5)
     + 0.15 * (allTimeRoi == null ? 0.5 : clip01(allTimeRoi / 1));
-  // Mês negativo derruba o score para baixo do limite de saída do paper.
-  return Math.round(1000 * (ret30 > 0 ? s : Math.min(s, 0.5)) * 100) / 1000;
+  // Mês negativo ou drawdown de 30 dias ≥ 40% limitam o score a 50 (abaixo do limite de saída do paper).
+  const capped = ret30 > 0 && drawdown < MAX_DRAWDOWN ? s : Math.min(s, 0.5);
+  return Math.round(1000 * capped * 100) / 1000;
 }
 
 export function tagFor(ordersPerDay, maxOrdersPerDay) {

@@ -41,3 +41,10 @@ test('drawdown máximo e marcação de alta frequência', () => {
   assert.equal(tagFor(25, 20), 'scalp');
   assert.equal(tagFor(3, 20), 'swing');
 });
+
+test('drawdown de 30 dias ≥ 40% limita o score a 50', () => {
+  const base = { days: 29, sharpe: 6, ret30: 0.5, winrate: 0.9, closes: 50, allTimeRoi: 2 };
+  assert.ok(copyScore({ ...base, drawdown: 0.39 }) > 75);
+  assert.equal(copyScore({ ...base, drawdown: 0.4 }), 50);
+  assert.equal(copyScore({ ...base, drawdown: 0.88 }), 50);
+});

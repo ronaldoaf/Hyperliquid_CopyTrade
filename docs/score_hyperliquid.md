@@ -37,19 +37,19 @@ Calculado a cada coleta, depois de buscar o portfolio e os fills do trader:
 | Taxa de acerto por ordem (soma do `closedPnl` por `oid`, 30 dias) | 15% | clip((acerto − 30%) / 40%); 0,5 se < 10 ordens fechadas |
 | ROI all-time do leaderboard | 15% | clip(ROI / 100%); 0,5 se desconhecido |
 
-Regras: menos de 20 dias de retornos → score nulo (fora dos candidatos). Retorno de 30 dias ≤ 0 → score limitado a 50.
+Regras: menos de 20 dias de retornos → score nulo (fora dos candidatos). Retorno de 30 dias ≤ 0 ou drawdown máximo de
+30 dias ≥ 40% (`HL_MAX_DRAWDOWN`, 0,4) → score limitado a 50, abaixo da saída do paper (75).
 `winrate`, `sharpe`, `drawdown` (em %) e `total_trades` (ordens fechadas) dos snapshots passam a ser os nossos.
 
 Marcação: média de ordens/dia em 7 dias > `MAX_ORDERS_PER_DAY` (20) → `tag = 'scalp'`; senão `'swing'`. O paper e as
 carteiras continuam usando `tag = 'swing'`, `in_group = 1` e `copy_score` como antes; os limiares do paper (entrada 85,
 saída 75) foram mantidos.
 
-Coleta de teste (30/12/2026, 40 primeiros do grupo): 37 com score, 9 ≥ 85, 27 ≥ 75, 3 marcados como scalp.
+Coleta de teste (30/12/2026, 40 primeiros do grupo, com o limite de drawdown): 37 com score, 10 ≥ 85, 21 ≥ 75
+(19 swing), 11 com drawdown ≥ 40%, 3 marcados como scalp.
 
 ## Limitações
 
-- O drawdown pesa só 20%: uma conta com DD de 88% ainda tirou 80. Se o paper escolher contas assim, subir o peso
-  ou exigir DD < 40%.
 - Retornos diários dependem do portfolio da Hyperliquid (depósitos e saques são descontados pelo valor da véspera).
 - A amostra diária para a engenharia reversa do copyScore (`score-samples.js`) ainda chama a Hyperdash e vai falhar;
   desligar com `SCORE_SAMPLES=0`.
