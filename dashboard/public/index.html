@@ -76,6 +76,7 @@
 
   <section class="card" style="margin-bottom:12px">
     <h2>Paper trading <span class="muted" id="ppSince" style="font-weight:400"></span></h2>
+    <div id="ppAccounts" style="display:flex;gap:8px;margin-bottom:8px"></div>
     <div class="secondary" style="font-size:12px" id="ppRules"></div>
     <div class="detail-grid" style="margin-top:12px">
       <div>
@@ -324,13 +325,22 @@ function showPortfolio(id) {
 }
 
 const STATUS = { active: 'copiando', runoff: 'run-off', closing: 'fechando', closed: 'encerrado' };
+let ppAccount = 'main';
+const ACCOUNT_LABEL = { main: 'Regra original', r8: 'Regra nova' };
 async function loadPaper() {
   try {
-    const p = await getJson('/api/paper');
+    const p = await getJson('/api/paper' + (ppAccount === 'main' ? '' : `?conta=${ppAccount}`));
+    const box = document.getElementById('ppAccounts');
+    box.innerHTML = (p.accounts || []).length > 1 ? p.accounts.map((k) => `<button data-k="${k}" style="padding:4px 10px;border-radius:6px;border:1px solid var(--grid);cursor:pointer;background:${k === ppAccount ? 'var(--series-1)' : 'transparent'};color:${k === ppAccount ? '#fff' : 'inherit'}">${ACCOUNT_LABEL[k] || k}</button>`).join('') : '';
+    box.querySelectorAll('button').forEach((b) => b.onclick = () => { ppAccount = b.dataset.k; loadPaper(); });
     const c = p.config, a = p.account;
     const name = (f) => esc(f.display_name || short(f.address));
     document.getElementById('ppSince').textContent = p.startedAt ? `· desde ${when(p.startedAt)}` : '';
-    document.getElementById('ppRules').textContent = `Conta simulada de ${usd(c.capital)}. Até ${c.maxTraders} traders, ${pct(c.allocFrac, false)} do patrimônio cada; `
+    const r8rule = `Entre contas do leaderboard da Hyperliquid (volume all-time ≥ ${usd(c.minAllTimeVolume)}, conta ≥ ${usd(c.minAccount)}), segue ${c.maxTraders} sorteadas entre os ${pct(c.topFrac, false)} melhores do score novo, `
+      + `com giro ≤ ${c.maxTurnover}× nas 8 semanas anteriores e correlação ≤ ${c.maxCorr} entre si; renova a cada ${c.renewWeeks} semanas. `;
+    if (ppAccount === 'r8') document.getElementById('ppRules').textContent = `Conta simulada de ${usd(c.capital)}, ${pct(c.allocFrac, false)} do patrimônio por trader. ` + r8rule
+      + `Taxa ${c.feeBps} bps + spread + ${c.slippageBps} bps de slippage, com funding. Última renovação: ${p.lastEval ? when(p.lastEval) : 'em andamento ou ainda não houve'}.`;
+    else document.getElementById('ppRules').textContent = `Conta simulada de ${usd(c.capital)}. Até ${c.maxTraders} traders, ${pct(c.allocFrac, false)} do patrimônio cada; `
       + `entra com score ≥ ${c.enterScore} e correlação ≤ ${c.maxCorr} com os seguidos, sai abaixo de ${c.exitScore} ou após ${c.maxMisses} avaliações fora. `
       + `Taxa ${c.feeBps} bps + spread + ${c.slippageBps} bps de slippage, com funding. Última avaliação: ${p.lastEval ? when(p.lastEval) : 'ainda não houve'}.`;
     document.getElementById('ppEquity').innerHTML = `Patrimônio ${usd(a.equity)} · <span class="${cls(a.equity - c.capital)}">${pct(a.equity / c.capital - 1)}</span> · alavancagem ${num(a.gross / a.equity, 2)}x`;

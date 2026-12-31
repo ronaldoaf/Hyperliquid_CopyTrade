@@ -20,6 +20,8 @@ export const config = {
   sampleDelayMs: Number(process.env.SAMPLE_DELAY_MS || 1000),
   // Paper trading de copytrading (src/paper.js). PAPER=0 desliga; parâmetros em PAPER_* (veja src/paper.js).
   paper: process.env.PAPER !== '0',
+  // Segunda conta simulada com a regra nova de seleção (src/rule8w.js). R8=0 desliga; parâmetros em R8_*.
+  rule8: process.env.PAPER !== '0' && process.env.R8 !== '0',
   dashUser: process.env.DASH_USER || 'admin',
   dashPassword: process.env.DASH_PASSWORD || '',
 };
