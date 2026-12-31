@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { weeklyMetrics, scoreRows, pickGroup, pastVolume, RULE8 } from '../src/rule8w.js';
+import { weeklyMetrics, scoreRows, pickGroup, pastActivity, RULE8 } from '../src/rule8w.js';
 import { migratePaper, paperTick, MAIN } from '../src/paper.js';
 
 const W = 7 * 86_400_000;
@@ -40,9 +40,9 @@ test('grupo: mantém aprovados, tira os reprovados, respeita giro e correlação
 });
 
 test('volume passado e cobertura incompleta', async () => {
-  assert.equal(await pastVolume('u', 0, 10, async () => [{ px: '2', sz: '3', time: 1 }]), 6);
+  assert.deepEqual(await pastActivity('u', 0, 10, async () => [{ px: '2', sz: '3', time: 1 }, { px: '1', sz: '1', time: 9 }], 5), { vol: 7, n: 2, recent: 1 });
   const full = Array.from({ length: 2000 }, (_, i) => ({ px: '1', sz: '1', time: i }));
-  assert.equal(await pastVolume('u', 0, 10, async () => full), null);
+  assert.equal(await pastActivity('u', 0, 10, async () => full), null);
 });
 
 test('as duas contas não se misturam', async () => {

@@ -4,6 +4,7 @@
 //   de histórico. Para não buscar 10 mil carteiras, sorteia uma amostra (como no backtest, que usou 3 mil).
 // - Score = média dos percentis de 6 métricas do histórico semanal: conta maior, retorno de 1 e 4 semanas, ROI all-time,
 //   volatilidade menor e drawdown menor (12 semanas). O score é filtro, não ranking: passam os 40% melhores.
+// - Atividade: pelo menos 5 execuções nas 8 semanas anteriores e 1 nas últimas 2 semanas.
 // - Giro (volume das execuções nas 8 semanas anteriores / valor da conta) de no máximo 10x. Sem histórico completo de
 //   execuções, o giro é tratado como alto.
 // - 20 contas, peso igual, renovadas a cada 8 semanas. Quem continua aprovado fica; as vagas são preenchidas em ordem
@@ -29,6 +30,9 @@ export const RULE8 = {
     maxCorr: env('R8_MAX_CORR', 0.4),
     topFrac: env('R8_TOP_FRAC', 0.4),
     maxTurnover: env('R8_MAX_TURNOVER', 10),
+    // Atividade mínima: execuções nas 8 semanas anteriores e nas últimas 2 semanas (contas paradas ficam de fora).
+    minFills8w: env('R8_MIN_FILLS_8W', 5),
+    minFills2w: env('R8_MIN_FILLS_2W', 1),
     minAllTimeVolume: env('R8_MIN_VLM', 5_000_000),
     minAccount: env('R8_MIN_ACCOUNT', 10_000),
     sampleSize: env('R8_SAMPLE', 3000),
@@ -114,7 +118,7 @@ export async function pickGroup({ eligible, current, turnoverOk, corr, cfg = RUL
   for (const f of current) {
     const e = byAddr.get(f.address);
     if (e && await turnoverOk(e)) { actions.push({ address: f.address, action: 'keep', score: e.score }); held.push(e); }
-    else actions.push({ address: f.address, action: 'runoff', reason: e ? `giro > ${cfg.maxTurnover}x` : 'fora dos 40% melhores' });
+    else actions.push({ address: f.address, action: 'runoff', reason: e ? `giro > ${cfg.maxTurnover}x ou sem atividade` : 'fora dos 40% melhores' });
   }
   const busy = new Set(current.map((f) => f.address));
   for (const e of eligible) {
@@ -135,13 +139,18 @@ export function shuffle(a, rand = Math.random) {
 
 // ---------- coleta ----------
 
-// Volume (US$) das execuções em [from, to). null se a API não cobrir o período (limite de 10 mil execuções).
-export async function pastVolume(user, from, to, call = info) {
-  let vol = 0, start = from;
+// Volume (US$) e número de execuções (agregadas) em [from, to), e quantas nas últimas recentMs.
+// null se a API não cobrir o período (limite de 10 mil execuções).
+export async function pastActivity(user, from, to, call = info, recentMs = 2 * WEEK) {
+  let vol = 0, n = 0, recent = 0, start = from;
   for (let page = 0; page < 5; page++) {
     const batch = await call({ type: 'userFillsByTime', user, startTime: start, endTime: to - 1, aggregateByTime: true });
-    for (const f of batch) vol += Number(f.px) * Number(f.sz);
-    if (batch.length < 2000) return vol;
+    for (const f of batch) {
+      if (f.time >= to) continue;
+      vol += Number(f.px) * Number(f.sz); n++;
+      if (f.time >= to - recentMs) recent++;
+    }
+    if (batch.length < 2000) return { vol, n, recent };
     start = Math.max(...batch.map((f) => f.time)) + 1;
   }
   return null;
@@ -183,12 +192,13 @@ export async function renewRule8(db, { now = Date.now(), force = false, call = i
         // Atalho: volume de 30 dias do leaderboard acima do limite já reprova sem buscar as execuções.
         if (e.lb.w.month && e.lb.w.month.vlm / e.metrics.E > cfg.maxTurnover) e.turnover = e.lb.w.month.vlm / e.metrics.E;
         else {
-          const v = await pastVolume(e.address, now - 8 * WEEK, now, call).catch(() => null);
-          e.turnover = v == null ? Infinity : v / e.metrics.E;
+          const act = await pastActivity(e.address, now - 8 * WEEK, now, call).catch(() => null);
+          e.turnover = act == null ? Infinity : act.vol / e.metrics.E;
+          e.active = act != null && act.n >= cfg.minFills8w && act.recent >= cfg.minFills2w;
           await sleep(cfg.delayMs);
         }
       }
-      return e.turnover <= cfg.maxTurnover;
+      return e.turnover <= cfg.maxTurnover && e.active !== false;
     };
     const corr = (a, b) => (a.returns && b.returns ? correlation(a.returns, b.returns) : 0);
     const actions = await pickGroup({ eligible, current, turnoverOk, corr, cfg });

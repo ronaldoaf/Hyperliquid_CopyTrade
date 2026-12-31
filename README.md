@@ -29,6 +29,7 @@ Conta simulada (US$ 100 mil por padrão, sem dinheiro real) que copia os traders
 Conta simulada separada (tabelas `r8_*`, também US$ 100 mil), para comparar com a original sem mexer no histórico dela. Regra dos backtests de dez/2026:
 - universo: contas do leaderboard da Hyperliquid com volume all-time ≥ US$ 5 mi e conta ≥ US$ 10 mil (amostra de 3 mil por renovação, como no backtest);
 - score novo = média dos percentis de conta maior, retorno de 1 e 4 semanas, ROI all-time, volatilidade menor e drawdown menor (12 semanas); passam os 40% melhores;
+- atividade: ≥ 5 execuções nas 8 semanas anteriores e ≥ 1 nas últimas 2 semanas;
 - giro (volume das 8 semanas anteriores / conta) ≤ 10×;
 - 20 contas a 5% do patrimônio, sorteadas entre as aprovadas com correlação ≤ 0,40 entre si; renova a cada 8 semanas (quem continua aprovado fica, quem sai faz run-off).
 

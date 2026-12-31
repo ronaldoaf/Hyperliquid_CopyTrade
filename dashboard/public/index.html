@@ -337,7 +337,7 @@ async function loadPaper() {
     const name = (f) => esc(f.display_name || short(f.address));
     document.getElementById('ppSince').textContent = p.startedAt ? `· desde ${when(p.startedAt)}` : '';
     const r8rule = `Entre contas do leaderboard da Hyperliquid (volume all-time ≥ ${usd(c.minAllTimeVolume)}, conta ≥ ${usd(c.minAccount)}), segue ${c.maxTraders} sorteadas entre os ${pct(c.topFrac, false)} melhores do score novo, `
-      + `com giro ≤ ${c.maxTurnover}× nas 8 semanas anteriores e correlação ≤ ${c.maxCorr} entre si; renova a cada ${c.renewWeeks} semanas. `;
+      + `com ≥ ${c.minFills8w} execuções em 8 semanas (≥ ${c.minFills2w} nas últimas 2), giro ≤ ${c.maxTurnover}× nas 8 semanas anteriores e correlação ≤ ${c.maxCorr} entre si; renova a cada ${c.renewWeeks} semanas. `;
     if (ppAccount === 'r8') document.getElementById('ppRules').textContent = `Conta simulada de ${usd(c.capital)}, ${pct(c.allocFrac, false)} do patrimônio por trader. ` + r8rule
       + `Taxa ${c.feeBps} bps + spread + ${c.slippageBps} bps de slippage, com funding. Última renovação: ${p.lastEval ? when(p.lastEval) : 'em andamento ou ainda não houve'}.`;
     else document.getElementById('ppRules').textContent = `Conta simulada de ${usd(c.capital)}. Até ${c.maxTraders} traders, ${pct(c.allocFrac, false)} do patrimônio cada; `
