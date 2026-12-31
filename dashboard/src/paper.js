@@ -42,8 +42,13 @@ export const PAPER = {
   intervalSec: env('PAPER_INTERVAL_SEC', 60),
 };
 
-export function migratePaper(db) {
-  db.exec(`
+// Uma conta simulada: prefixo das tabelas e parâmetros. A conta original usa as tabelas paper_*.
+export const MAIN = { p: 'paper', cfg: PAPER, name: 'Regra original (score ≥ 85, até 10 traders)' };
+const tbl = (A, sql) => (A.p === 'paper' ? sql : sql.replace(/\bpaper_/g, A.p + '_'));
+const q = (db, A, sql) => db.prepare(tbl(A, sql));
+
+export function migratePaper(db, A = MAIN) {
+  db.exec(tbl(A, `
     CREATE TABLE IF NOT EXISTS paper_state (key TEXT PRIMARY KEY, value TEXT);
     -- status: active (copiando), runoff (só reduz), closed.
     CREATE TABLE IF NOT EXISTS paper_followers (
@@ -66,19 +71,19 @@ export function migratePaper(db) {
       ts INTEGER PRIMARY KEY, equity REAL NOT NULL, cash REAL NOT NULL, gross REAL NOT NULL, followers INTEGER
     );
     CREATE TABLE IF NOT EXISTS paper_evaluations (ts INTEGER PRIMARY KEY, data TEXT NOT NULL);
-  `);
-  if (!getState(db, 'cash')) {
-    setState(db, 'cash', PAPER.capital);
-    setState(db, 'started_at', Date.now());
+  `));
+  if (!getState(db, A, 'cash')) {
+    setState(db, A, 'cash', A.cfg.capital);
+    setState(db, A, 'started_at', Date.now());
   }
 }
 
-function getState(db, key) {
-  const v = db.prepare('SELECT value FROM paper_state WHERE key = ?').get(key)?.value;
+function getState(db, A, key) {
+  const v = q(db, A, 'SELECT value FROM paper_state WHERE key = ?').get(key)?.value;
   return v == null ? null : JSON.parse(v);
 }
-function setState(db, key, value) {
-  db.prepare('INSERT INTO paper_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+function setState(db, A, key, value) {
+  q(db, A, 'INSERT INTO paper_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run(key, JSON.stringify(value));
 }
 
@@ -206,19 +211,19 @@ export async function getPrices() {
 
 // ---------- motor ----------
 
-function loadLegs(db) {
+function loadLegs(db, A) {
   const legs = new Map();
-  for (const l of db.prepare('SELECT * FROM paper_legs').all()) {
+  for (const l of q(db, A, 'SELECT * FROM paper_legs').all()) {
     if (!legs.has(l.address)) legs.set(l.address, {});
     legs.get(l.address)[l.coin] = l;
   }
   return legs;
 }
 
-export function accountSummary(db, prices) {
-  const cash = getState(db, 'cash');
+export function accountSummary(db, prices, A = MAIN) {
+  const cash = getState(db, A, 'cash');
   let unrealized = 0, gross = 0;
-  for (const l of db.prepare('SELECT * FROM paper_legs WHERE size != 0').all()) {
+  for (const l of q(db, A, 'SELECT * FROM paper_legs WHERE size != 0').all()) {
     const px = prices?.[l.coin]?.mark ?? l.entry_px;
     unrealized += l.size * (px - l.entry_px);
     gross += Math.abs(l.size) * px;
@@ -226,9 +231,9 @@ export function accountSummary(db, prices) {
   return { cash, unrealized, equity: cash + unrealized, gross };
 }
 
-function slicePnl(db, address, prices) {
+function slicePnl(db, address, prices, A) {
   let pnl = 0;
-  for (const l of db.prepare('SELECT * FROM paper_legs WHERE address = ?').all(address)) {
+  for (const l of q(db, A, 'SELECT * FROM paper_legs WHERE address = ?').all(address)) {
     pnl += l.realized + l.funding - l.fees;
     if (l.size) pnl += l.size * ((prices[l.coin]?.mark ?? l.entry_px) - l.entry_px);
   }
@@ -237,39 +242,40 @@ function slicePnl(db, address, prices) {
 
 // Avaliação semanal. portfolioByAddress vem da coleta (curvas de 30 dias da Hyperliquid).
 export function weeklyEvaluation(db, portfolioByAddress, now = Date.now(), { force = false } = {}) {
-  const last = getState(db, 'last_eval') ?? 0;
+  const A = MAIN;
+  const last = getState(db, A, 'last_eval') ?? 0;
   if (!force && now - last < PAPER.evalEveryDays * DAY) return null;
   const candidates = buildCandidates(db, portfolioByAddress, now)
     .filter((c) => c.sharpe > 0)
     .map((c) => ({ address: c.address, score: c.score, name: c.name, returns: c.returns }));
-  const followers = db.prepare("SELECT * FROM paper_followers WHERE status != 'closed'").all();
+  const followers = q(db, A, "SELECT * FROM paper_followers WHERE status != 'closed'").all();
   const actions = evaluate(candidates, followers);
-  const { equity } = accountSummary(db, getState(db, 'last_prices'));
+  const { equity } = accountSummary(db, getState(db, A, 'last_prices'), A);
   const alloc = PAPER.allocFrac * equity;
   const pending = new Map(); // endereço -> posições atuais, preenchido no próximo ciclo para o baseline
   db.exec('BEGIN');
   try {
     for (const a of actions) {
       if (a.action === 'enter') {
-        db.prepare(`INSERT INTO paper_followers (address, status, alloc, score, entered_at, misses, baseline)
+        q(db, A, `INSERT INTO paper_followers (address, status, alloc, score, entered_at, misses, baseline)
           VALUES (?, 'active', ?, ?, ?, 0, NULL)
           ON CONFLICT(address) DO UPDATE SET status = 'active', alloc = excluded.alloc, score = excluded.score,
             entered_at = excluded.entered_at, misses = 0, baseline = NULL, runoff_at = NULL, runoff_pnl = NULL,
             exit_reason = NULL, closed_at = NULL`).run(a.address, alloc, a.score, now);
         pending.set(a.address, true);
       } else if (a.action === 'keep') {
-        db.prepare('UPDATE paper_followers SET misses = 0, score = ?, alloc = ? WHERE address = ?').run(a.score, alloc, a.address);
+        q(db, A, 'UPDATE paper_followers SET misses = 0, score = ?, alloc = ? WHERE address = ?').run(a.score, alloc, a.address);
       } else if (a.action === 'miss') {
-        db.prepare('UPDATE paper_followers SET misses = misses + 1, alloc = ? WHERE address = ?').run(alloc, a.address);
+        q(db, A, 'UPDATE paper_followers SET misses = misses + 1, alloc = ? WHERE address = ?').run(alloc, a.address);
       } else {
-        db.prepare(`UPDATE paper_followers SET status = ?, exit_reason = ?, runoff_at = ?, runoff_pnl = NULL
+        q(db, A, `UPDATE paper_followers SET status = ?, exit_reason = ?, runoff_at = ?, runoff_pnl = NULL
           WHERE address = ?`).run(a.action === 'close' ? 'closing' : 'runoff', a.reason, now, a.address);
       }
     }
-    db.prepare('INSERT OR REPLACE INTO paper_evaluations (ts, data) VALUES (?, ?)').run(now, JSON.stringify({
+    q(db, A, 'INSERT OR REPLACE INTO paper_evaluations (ts, data) VALUES (?, ?)').run(now, JSON.stringify({
       equity, alloc, candidates: candidates.length, actions,
     }));
-    setState(db, 'last_eval', now);
+    setState(db, A, 'last_eval', now);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -281,16 +287,17 @@ export function weeklyEvaluation(db, portfolioByAddress, now = Date.now(), { for
 }
 
 // Um ciclo: atualiza funding, busca posições dos traders seguidos e ajusta as posições copiadas.
-export async function paperTick(db, { now = Date.now(), fetchState = (a) => info({ type: 'clearinghouseState', user: a }), prices } = {}) {
+export async function paperTick(db, { now = Date.now(), fetchState = (a) => info({ type: 'clearinghouseState', user: a }), prices, A = MAIN } = {}) {
+  const cfg = A.cfg;
   prices ??= await getPrices();
-  const followers = db.prepare("SELECT * FROM paper_followers WHERE status != 'closed'").all();
-  const legs = loadLegs(db);
-  let cash = getState(db, 'cash');
+  const followers = q(db, A, "SELECT * FROM paper_followers WHERE status != 'closed'").all();
+  const legs = loadLegs(db, A);
+  let cash = getState(db, A, 'cash');
 
   // Funding desde o último ciclo (a taxa da Hyperliquid é por hora; long paga quando positiva).
-  const lastTick = getState(db, 'last_tick') ?? now;
+  const lastTick = getState(db, A, 'last_tick') ?? now;
   const hours = Math.min((now - lastTick) / HOUR, 2);
-  const updFunding = db.prepare('UPDATE paper_legs SET funding = funding + ? WHERE address = ? AND coin = ?');
+  const updFunding = q(db, A, 'UPDATE paper_legs SET funding = funding + ? WHERE address = ? AND coin = ?');
   for (const [address, byCoin] of legs) {
     for (const l of Object.values(byCoin)) {
       const p = prices[l.coin];
@@ -311,15 +318,15 @@ export async function paperTick(db, { now = Date.now(), fetchState = (a) => info
   for (const f of followers) {
     const mine = Object.fromEntries(Object.values(legs.get(f.address) ?? {}).map((l) => [l.coin, l.size]));
     const runoffAge = f.runoff_at ? now - f.runoff_at : 0;
-    if (f.status === 'closing' || (f.status === 'runoff' && runoffAge > PAPER.runoffDays * DAY)) {
+    if (f.status === 'closing' || (f.status === 'runoff' && runoffAge > cfg.runoffDays * DAY)) {
       targets[f.address] = Object.fromEntries(Object.keys(mine).map((c) => [c, 0]));
       reasons[f.address] = f.status === 'closing' ? 'saída por risco' : 'fim do prazo de run-off';
       continue;
     }
     if (f.status === 'runoff') {
-      const pnl = slicePnl(db, f.address, prices);
-      if (f.runoff_pnl == null) db.prepare('UPDATE paper_followers SET runoff_pnl = ? WHERE address = ?').run(pnl, f.address);
-      else if (pnl - f.runoff_pnl < -PAPER.runoffStop * f.alloc) {
+      const pnl = slicePnl(db, f.address, prices, A);
+      if (f.runoff_pnl == null) q(db, A, 'UPDATE paper_followers SET runoff_pnl = ? WHERE address = ?').run(pnl, f.address);
+      else if (pnl - f.runoff_pnl < -cfg.runoffStop * f.alloc) {
         targets[f.address] = Object.fromEntries(Object.keys(mine).map((c) => [c, 0]));
         reasons[f.address] = 'stop do run-off';
         continue;
@@ -339,17 +346,17 @@ export async function paperTick(db, { now = Date.now(), fetchState = (a) => info
       baseline = Object.fromEntries(Object.entries(positions).map(([c, s]) => [c, sign(s)]));
     } else baseline = JSON.parse(f.baseline);
     targets[f.address] = traderTargets({ status: f.status, alloc: f.alloc, accountValue: state.accountValue,
-      positions, legs: mine, baseline, prices });
-    db.prepare('UPDATE paper_followers SET baseline = ? WHERE address = ?').run(JSON.stringify(baseline), f.address);
+      positions, legs: mine, baseline, prices, cfg });
+    q(db, A, 'UPDATE paper_followers SET baseline = ? WHERE address = ?').run(JSON.stringify(baseline), f.address);
     reasons[f.address] = f.status === 'runoff' ? 'run-off' : 'cópia';
   }
-  applyCaps(targets, prices, equity);
+  applyCaps(targets, prices, equity, cfg);
 
   // Execução simulada.
-  const upsertLeg = db.prepare(`INSERT INTO paper_legs (address, coin, size, entry_px, realized, fees)
+  const upsertLeg = q(db, A, `INSERT INTO paper_legs (address, coin, size, entry_px, realized, fees)
     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(address, coin) DO UPDATE SET size = excluded.size,
     entry_px = excluded.entry_px, realized = realized + excluded.realized, fees = fees + excluded.fees`);
-  const insertTrade = db.prepare(`INSERT INTO paper_trades (ts, address, coin, size, px, mid, fee, realized, reason)
+  const insertTrade = q(db, A, `INSERT INTO paper_trades (ts, address, coin, size, px, mid, fee, realized, reason)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   let trades = 0;
   db.exec('BEGIN');
@@ -359,10 +366,10 @@ export async function paperTick(db, { now = Date.now(), fetchState = (a) => info
         const p = prices[coin];
         const leg = legs.get(address)?.[coin];
         const current = leg?.size ?? 0;
-        if (!p || !shouldTrade(current, target, p.mid)) continue;
+        if (!p || !shouldTrade(current, target, p.mid, cfg)) continue;
         const delta = target - current;
-        const px = fillPrice(p, delta);
-        const r = applyFill({ size: current, entryPx: leg?.entry_px ?? null }, delta, px);
+        const px = fillPrice(p, delta, cfg);
+        const r = applyFill({ size: current, entryPx: leg?.entry_px ?? null }, delta, px, cfg);
         cash += r.realized - r.fee;
         upsertLeg.run(address, coin, r.size, r.entryPx, r.realized, r.fee);
         insertTrade.run(now, address, coin, delta, px, p.mid, r.fee, r.realized, reasons[address]);
@@ -372,46 +379,46 @@ export async function paperTick(db, { now = Date.now(), fetchState = (a) => info
     // Quem está saindo e não tem mais nada aberto é encerrado.
     for (const f of followers) {
       if (f.status === 'active') continue;
-      const open = db.prepare('SELECT COUNT(*) AS n FROM paper_legs WHERE address = ? AND size != 0').get(f.address).n;
-      if (!open) db.prepare("UPDATE paper_followers SET status = 'closed', closed_at = ? WHERE address = ?").run(now, f.address);
+      const open = q(db, A, 'SELECT COUNT(*) AS n FROM paper_legs WHERE address = ? AND size != 0').get(f.address).n;
+      if (!open) q(db, A, "UPDATE paper_followers SET status = 'closed', closed_at = ? WHERE address = ?").run(now, f.address);
     }
-    setState(db, 'cash', cash);
-    setState(db, 'last_tick', now);
-    savePrices(db, prices);
-    const s = accountSummary(db, prices);
-    db.prepare('INSERT OR REPLACE INTO paper_equity (ts, equity, cash, gross, followers) VALUES (?, ?, ?, ?, ?)')
+    setState(db, A, 'cash', cash);
+    setState(db, A, 'last_tick', now);
+    savePrices(db, prices, A);
+    const s = accountSummary(db, prices, A);
+    q(db, A, 'INSERT OR REPLACE INTO paper_equity (ts, equity, cash, gross, followers) VALUES (?, ?, ?, ?, ?)')
       .run(now, s.equity, s.cash, s.gross, followers.filter((f) => f.status === 'active').length);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
   }
-  if (trades) console.log(`[paper] ${trades} ordens simuladas`);
+  if (trades) console.log(`[${A.p}] ${trades} ordens simuladas`);
   return { trades };
 }
 
 // ---------- leitura para o dashboard ----------
 
-export function paperReport(db) {
-  const prices = getState(db, 'last_prices') ?? null;
+export function paperReport(db, A = MAIN) {
+  const prices = getState(db, A, 'last_prices') ?? null;
   // Curva com no máximo ~500 pontos.
-  const all = db.prepare('SELECT ts, equity, gross FROM paper_equity ORDER BY ts').all();
+  const all = q(db, A, 'SELECT ts, equity, gross FROM paper_equity ORDER BY ts').all();
   const step = Math.ceil(all.length / 500);
   const equity = all.filter((_, i) => i % step === 0 || i === all.length - 1);
-  const followers = db.prepare(`SELECT f.*, t.display_name,
+  const followers = q(db, A, `SELECT f.*, t.display_name,
       (SELECT SUM(realized + funding - fees) FROM paper_legs l WHERE l.address = f.address) AS closed_pnl,
       (SELECT SUM(fees) FROM paper_legs l WHERE l.address = f.address) AS fees
     FROM paper_followers f LEFT JOIN traders t USING (address) ORDER BY f.status, f.entered_at`).all();
   return {
-    config: PAPER, prices: prices && Object.fromEntries(Object.entries(prices).map(([c, p]) => [c, p.mark])), startedAt: getState(db, 'started_at'), lastEval: getState(db, 'last_eval'),
-    account: accountSummary(db, prices), equity, followers,
-    legs: db.prepare('SELECT * FROM paper_legs WHERE size != 0 ORDER BY address, coin').all(),
-    trades: db.prepare('SELECT * FROM paper_trades ORDER BY ts DESC LIMIT 100').all(),
-    evaluations: db.prepare('SELECT * FROM paper_evaluations ORDER BY ts DESC LIMIT 10').all()
+    name: A.name, config: A.cfg, prices: prices && Object.fromEntries(Object.entries(prices).map(([c, p]) => [c, p.mark])), startedAt: getState(db, A, 'started_at'), lastEval: getState(db, A, 'last_eval'),
+    account: accountSummary(db, prices, A), equity, followers,
+    legs: q(db, A, 'SELECT * FROM paper_legs WHERE size != 0 ORDER BY address, coin').all(),
+    trades: q(db, A, 'SELECT * FROM paper_trades ORDER BY ts DESC LIMIT 100').all(),
+    evaluations: q(db, A, 'SELECT * FROM paper_evaluations ORDER BY ts DESC LIMIT 10').all()
       .map((e) => ({ ts: e.ts, ...JSON.parse(e.data) })),
   };
 }
 
-export function savePrices(db, prices) {
-  setState(db, 'last_prices', Object.fromEntries(Object.entries(prices).map(([c, p]) => [c, { mark: p.mark }])));
+export function savePrices(db, prices, A = MAIN) {
+  setState(db, A, 'last_prices', Object.fromEntries(Object.entries(prices).map(([c, p]) => [c, { mark: p.mark }])));
 }

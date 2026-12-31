@@ -10,9 +10,11 @@ import { dailyBackup } from './src/archive.js';
 import { buildPortfolios, trackPortfolios } from './src/portfolios.js';
 import { migrateScoreSamples, collectScoreSamples } from './src/score-samples.js';
 import { PAPER, migratePaper, weeklyEvaluation, paperTick, paperReport } from './src/paper.js';
+import { RULE8, renewRule8 } from './src/rule8w.js';
 
 const db = openDb(config.dbPath);
 migratePaper(db);
+if (config.rule8) migratePaper(db, RULE8);
 const indexHtml = new URL('./public/index.html', import.meta.url);
 
 const queries = {
@@ -122,7 +124,11 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/api/portfolios') {
       return sendJson(req, res, cached('portfolios', LONG, () => trackPortfolios(db)));
     }
-    if (url.pathname === '/api/paper') return sendJson(req, res, cached('paper', 60_000, () => paperReport(db)));
+    if (url.pathname === '/api/paper') {
+      const r8 = url.searchParams.get('conta') === 'r8' && config.rule8;
+      return sendJson(req, res, cached(r8 ? 'paper-r8' : 'paper', 60_000, () => ({
+        ...paperReport(db, r8 ? RULE8 : undefined), accounts: config.rule8 ? ['main', 'r8'] : ['main'] })));
+    }
     if (url.pathname === '/api/summary') return sendJson(req, res, cached('summary', LONG, () => queries.summary.all({ tag: config.tag })));
     if (url.pathname === '/api/status') {
       return sendJson(req, res, cached('status', LONG, () => ({ config: { groupId: config.groupId, tag: config.tag,
@@ -186,6 +192,7 @@ async function paperLoop() {
   paperRunning = true;
   try {
     await paperTick(db);
+    if (config.rule8) await paperTick(db, { A: RULE8 });
     clearCache('paper');
   } catch (err) {
     console.error(`[paper] ${err.message}`);
@@ -194,6 +201,15 @@ async function paperLoop() {
   }
 }
 setInterval(paperLoop, PAPER.intervalSec * 1000);
+
+// Regra nova: renova o grupo a cada 8 semanas, em segundo plano (busca ~3 mil carteiras, cerca de 1 hora).
+// Confere de hora em hora se está na época; se falhar, tenta de novo na hora seguinte.
+function rule8Tick() {
+  if (!config.rule8) return;
+  renewRule8(db).then((r) => r && clearCache('paper')).catch((err) => console.error(`[r8] renovação: ${err.message}`));
+}
+setTimeout(rule8Tick, 2 * 60_000);
+setInterval(rule8Tick, 60 * 60_000);
 
 // Amostra do copyScore: roda à parte da coleta de 15 min, uma vez por dia (leva algumas horas).
 let sampling = false;
